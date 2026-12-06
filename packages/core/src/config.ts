@@ -6,6 +6,7 @@ export const LLM_PROVIDERS = [
   "anthropic",
   "gemini",
   "openai-compatible",
+  "agy",
   "fake",
 ] as const;
 
@@ -169,7 +170,7 @@ export function assertBrowserConfig(
 }
 
 export function assertLlmConfig(config: CleanroomConfig): CleanroomConfig {
-  if (config.llmProvider === "fake") {
+  if (config.llmProvider === "fake" || config.llmProvider === "agy") {
     return config;
   }
   const issues: ConfigIssue[] = [];

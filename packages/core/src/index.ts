@@ -260,6 +260,7 @@ export {
   FakeLlmClient,
   OpenAiCompatibleLlmClient,
   GeminiLlmClient,
+  AgyCliLlmClient,
   createLlmClient,
   createLlmClientFromConfig,
   bindLlmClientToJob,
@@ -286,6 +287,10 @@ export {
   type FakeLlmClientOptions,
   type OpenAiCompatibleLlmClientOptions,
   type GeminiLlmClientOptions,
+  type AgyCliExecParams,
+  type AgyCliExecResult,
+  type AgyCliExecFn,
+  type AgyCliLlmClientOptions,
   type CreateLlmClientOptions,
 } from "./llm-client.js";
 

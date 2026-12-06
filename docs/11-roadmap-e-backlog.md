@@ -116,7 +116,7 @@ flowchart LR
 - Ferramentas de `07` §2 (exceto handoff); testes com cliente MCP in-memory do SDK.
 - **Aceite:** listar ferramentas, iniciar job na demo-app e obter relatório via MCP em teste.
 
-### [ ] F1-16 Piloto real e ajuste (M) - Dep: F1-15
+### [x] F1-16 Piloto real e ajuste (M) - Dep: F1-15
 - Rodar contra `https://demo.playwright.dev/todomvc` e um segundo site público de prática, com LLM real, no homelab. Registrar métricas de `01` §6 em `doc/pilots/<data>-<alvo>.md` (sem screenshots no repo).
 - **Aceite:** relatório gerado; lista de ajustes abertos como issues.
 

@@ -1,3 +1,8 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ZodError, ZodType, ZodTypeDef } from "zod";
 import { type CleanroomConfig, type LlmProvider, assertLlmConfig } from "./config.js";
 import { ConfigError, LlmInvalidOutputError, LlmUnavailableError } from "./errors.js";
@@ -711,6 +716,208 @@ export class GeminiLlmClient implements TokenSinkAwareClient {
   }
 }
 
+export interface AgyCliExecParams {
+  command: string;
+  args: readonly string[];
+  cwd: string;
+  signal?: AbortSignal | undefined;
+}
+
+export interface AgyCliExecResult {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+export type AgyCliExecFn = (params: AgyCliExecParams) => Promise<AgyCliExecResult>;
+
+export interface AgyCliLlmClientOptions extends BaseLlmClientOptions {
+  model?: string | undefined;
+  command?: string | undefined;
+  cwd?: string | undefined;
+  exec?: AgyCliExecFn | undefined;
+}
+
+interface AgyCliJsonResponse {
+  status?: string | undefined;
+  response?: string | undefined;
+  error?: string | undefined;
+  usage?:
+    | {
+        input_tokens?: number | undefined;
+        output_tokens?: number | undefined;
+      }
+    | undefined;
+}
+
+function defaultExecAgyCli(params: AgyCliExecParams): Promise<AgyCliExecResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(params.command, [...params.args], {
+      cwd: params.cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      ...(params.signal !== undefined ? { signal: params.signal } : {}),
+    });
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdoutChunks.push(chunk);
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderrChunks.push(chunk);
+    });
+
+    child.on("error", (err) => {
+      reject(
+        new LlmUnavailableError(`Falha ao executar CLI "${params.command}": ${err.message}`, {
+          cause: err,
+        }),
+      );
+    });
+
+    child.on("close", (exitCode) => {
+      resolve({
+        exitCode,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+      });
+    });
+  });
+}
+
+function formatMessagesForAgyPrompt(messages: readonly LlmMessage[]): string {
+  const prepared = ensureJsonSystemInstruction(messages);
+  const systemParts = prepared.filter((m) => m.role === "system").map((m) => m.content.trim());
+  const chatParts = prepared
+    .filter((m) => m.role !== "system")
+    .map((m) => `${m.role === "assistant" ? "Assistant" : "User"}:\n${m.content.trim()}`);
+
+  const sections: string[] = [];
+  if (systemParts.length > 0) {
+    sections.push(`System Instructions:\n${systemParts.join("\n\n")}`);
+  }
+  if (chatParts.length > 0) {
+    sections.push(chatParts.join("\n\n"));
+  }
+  sections.push(
+    "Respond ONLY with a single valid JSON object matching the requested schema. Do not invoke tools or write files.",
+  );
+  return sections.join("\n\n---\n\n");
+}
+
+export const DEFAULT_AGY_MAX_INLINE_PROMPT_BYTES = 96_000;
+
+export class AgyCliLlmClient implements LlmClient {
+  private readonly model?: string | undefined;
+  private readonly command: string;
+  private readonly cwd: string;
+  private readonly maxInlinePromptBytes: number;
+  private readonly execFn: AgyCliExecFn;
+  private readonly baseOptions: BaseLlmClientOptions;
+
+  constructor(options: AgyCliLlmClientOptions = {}) {
+    this.model = options.model?.trim() || undefined;
+    this.command = options.command?.trim() || "agy";
+    this.cwd = options.cwd ?? tmpdir();
+    this.maxInlinePromptBytes = DEFAULT_AGY_MAX_INLINE_PROMPT_BYTES;
+    this.execFn = options.exec ?? defaultExecAgyCli;
+    this.baseOptions = {
+      defaultMaxRetries: options.defaultMaxRetries,
+      jobStore: options.jobStore,
+      jobId: options.jobId,
+      onUsage: options.onUsage,
+    };
+  }
+
+  async generateObject<T>(
+    schema: AnyZodSchema<T>,
+    messages: readonly LlmMessage[],
+    opts?: LlmOptions,
+  ): Promise<LlmGenerateResult<T>> {
+    return executeWithValidationRetry({
+      schema,
+      messages,
+      opts,
+      baseOptions: this.baseOptions,
+      invokeAttempt: async (conversation, _attempt, callOpts) => {
+        const prompt = formatMessagesForAgyPrompt(conversation);
+        const promptBytes = Buffer.byteLength(prompt, "utf8");
+        let tempPromptDir: string | undefined;
+        let effectivePrompt = prompt;
+        const extraArgs: string[] = [];
+
+        if (promptBytes > this.maxInlinePromptBytes) {
+          tempPromptDir = await mkdtemp(join(tmpdir(), "cleanroom-agy-"));
+          const promptFile = join(tempPromptDir, `prompt-${randomUUID()}.txt`);
+          await writeFile(promptFile, prompt, "utf8");
+          effectivePrompt = [
+            `Read the complete instructions and input data from ${promptFile} using view_file (all lines, without modifying any files).`,
+            "Respond ONLY with the single valid JSON object matching the requested schema.",
+          ].join(" ");
+          extraArgs.push("--dangerously-skip-permissions", "--add-dir", tempPromptDir);
+        }
+
+        const args = [
+          "--print",
+          effectivePrompt,
+          "--output-format",
+          "json",
+          "--disable-slash-commands",
+          ...extraArgs,
+          ...(this.model ? ["--model", this.model] : []),
+        ];
+
+        let result: AgyCliExecResult;
+        try {
+          result = await this.execFn({
+            command: this.command,
+            args,
+            cwd: this.cwd,
+            signal: callOpts?.signal,
+          });
+        } finally {
+          if (tempPromptDir !== undefined) {
+            await rm(tempPromptDir, { recursive: true, force: true }).catch(() => undefined);
+          }
+        }
+
+        let payload: AgyCliJsonResponse | null = null;
+        const trimmedStdout = result.stdout.trim();
+        if (trimmedStdout.length > 0) {
+          try {
+            payload = JSON.parse(trimmedStdout) as AgyCliJsonResponse;
+          } catch {
+            payload = null;
+          }
+        }
+
+        if (result.exitCode !== 0 || payload?.status === "ERROR" || payload === null) {
+          const reason =
+            payload?.error?.trim() ||
+            result.stderr.trim().slice(0, 300) ||
+            trimmedStdout.slice(0, 300) ||
+            "saída inválida";
+          throw new LlmUnavailableError(
+            `Provedor agy falhou (exit=${String(result.exitCode)}): ${reason}`,
+          );
+        }
+
+        const content = payload.response ?? "";
+        return {
+          raw: content,
+          rawText: content,
+          mode: "json-string",
+          usage: normalizeLlmUsage({
+            tokensIn: payload.usage?.input_tokens,
+            tokensOut: payload.usage?.output_tokens,
+          }),
+        };
+      },
+    });
+  }
+}
+
 export interface CreateLlmClientOptions extends BaseLlmClientOptions {
   provider: LlmProvider;
   model?: string | undefined;
@@ -755,8 +962,17 @@ export function createLlmClient(options: CreateLlmClientOptions): LlmClient {
       onUsage: options.onUsage,
     });
   }
+  if (provider === "agy") {
+    return new AgyCliLlmClient({
+      model: options.model,
+      defaultMaxRetries: options.defaultMaxRetries,
+      jobStore: options.jobStore,
+      jobId: options.jobId,
+      onUsage: options.onUsage,
+    });
+  }
   throw new ConfigError(
-    `Provedor LLM "${provider}" ainda não é suportado no MVP (use openai-compatible, gemini ou fake).`,
+    `Provedor LLM "${provider}" ainda não é suportado no MVP (use openai-compatible, gemini, agy ou fake).`,
     {
       issues: [
         {
