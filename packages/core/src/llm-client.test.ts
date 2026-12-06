@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
+  AgyCliLlmClient,
   CleanroomError,
   ConfigError,
   DEFAULT_PHASE_ORDER,
@@ -358,6 +359,12 @@ describe("MVP providers: openai-compatible and gemini", () => {
     });
     expect(createLlmClientFromConfig(geminiCfg)).toBeInstanceOf(GeminiLlmClient);
 
+    const agyCfg = loadConfig({
+      CLEANROOM_LLM_PROVIDER: "agy",
+      CLEANROOM_LLM_MODEL: "gemini-4-hydrogen-medium",
+    });
+    expect(createLlmClientFromConfig(agyCfg)).toBeInstanceOf(AgyCliLlmClient);
+
     expect(() =>
       createLlmClient({
         provider: "anthropic",
@@ -365,6 +372,75 @@ describe("MVP providers: openai-compatible and gemini", () => {
         apiKey: "test-key",
       }),
     ).toThrow(ConfigError);
+  });
+
+  it("supports AgyCliLlmClient with JSON parsing, usage accounting, and error handling", async () => {
+    const calls: Array<{ command: string; args: readonly string[] }> = [];
+    const client = new AgyCliLlmClient({
+      model: "gemini-4-hydrogen-medium",
+      exec: async ({ command, args }) => {
+        calls.push({ command, args });
+        return {
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            status: "SUCCESS",
+            response: '```json\n{"module":"auth","rulesCount":3,"tags":["login","session"]}\n```',
+            usage: { input_tokens: 120, output_tokens: 30 },
+          }),
+        };
+      },
+    });
+
+    const result = await client.generateObject(ModuleFindingSchema, [
+      { role: "system", content: "Analise o módulo." },
+      { role: "user", content: "Descreva a autenticação." },
+    ]);
+
+    expect(result.data).toEqual({ module: "auth", rulesCount: 3, tags: ["login", "session"] });
+    expect(result.usage).toEqual({ tokensIn: 120, tokensOut: 30 });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.command).toBe("agy");
+    expect(calls[0]?.args).toContain("--print");
+    expect(calls[0]?.args).toContain("--output-format");
+    expect(calls[0]?.args).toContain("json");
+    expect(calls[0]?.args).toContain("--disable-slash-commands");
+    expect(calls[0]?.args).toContain("--model");
+    expect(calls[0]?.args).toContain("gemini-4-hydrogen-medium");
+
+    const failingClient = new AgyCliLlmClient({
+      exec: async () => ({
+        exitCode: 1,
+        stderr: "agy auth missing",
+        stdout: "",
+      }),
+    });
+    await expect(
+      failingClient.generateObject(ModuleFindingSchema, [{ role: "user", content: "Teste" }]),
+    ).rejects.toThrow(LlmUnavailableError);
+
+    const largeCalls: Array<{ args: readonly string[] }> = [];
+    const largeClient = new AgyCliLlmClient({
+      exec: async ({ args }) => {
+        largeCalls.push({ args });
+        return {
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            status: "SUCCESS",
+            response: '{"module":"catalog","rulesCount":2,"tags":["list"]}',
+            usage: { input_tokens: 500, output_tokens: 20 },
+          }),
+        };
+      },
+    });
+    const hugeContent = "x".repeat(100_000);
+    const largeRes = await largeClient.generateObject(ModuleFindingSchema, [
+      { role: "user", content: hugeContent },
+    ]);
+    expect(largeRes.data.module).toBe("catalog");
+    expect(largeCalls[0]?.args).toContain("--add-dir");
+    expect(largeCalls[0]?.args).toContain("--dangerously-skip-permissions");
   });
 });
 

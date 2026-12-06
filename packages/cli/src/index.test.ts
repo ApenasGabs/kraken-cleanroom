@@ -298,6 +298,26 @@ describe("@cleanroom/cli — init, validate, doctor (F0-05)", () => {
       expect(out).not.toContain("test-key-placeholder");
     });
 
+    it("9b. passa com código 0 quando CLEANROOM_LLM_PROVIDER=agy sem API key", async () => {
+      const capture = createCapturedIo({
+        cwd: tempDir,
+        env: {
+          CLEANROOM_DATA_DIR: join(tempDir, "data"),
+          CLEANROOM_BROWSER_WS_ENDPOINT: "ws://browserless.internal:9222?token=fake_token",
+          CLEANROOM_LLM_PROVIDER: "agy",
+        },
+        cdpProbe: {
+          async connectAndOpenBlank() {
+            return { browserVersion: "HeadlessChrome/131.0" };
+          },
+        },
+      });
+
+      const code = await runCli(["doctor"], capture.io);
+      expect(code).toBe(0);
+      expect(capture.getStdout()).toContain('Provedor LLM "agy"');
+    });
+
     it("10. redige segredos mesmo se exceção de conexão CDP ou LLM ecoar o token ou API key na mensagem de erro", async () => {
       const env = {
         CLEANROOM_DATA_DIR: join(tempDir, "data"),

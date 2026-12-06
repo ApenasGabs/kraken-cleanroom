@@ -123,9 +123,12 @@ describe("loadConfig()", () => {
       "wss://browserless.example.com?token=test",
     );
 
-    // fake provider does not require model or API key even when requireLlm is true
+    // fake and agy providers do not require model or API key even when requireLlm is true
     const fakeLlm = loadConfig({ CLEANROOM_LLM_PROVIDER: "fake" }, { requireLlm: true });
     expect(assertLlmConfig(fakeLlm).llmProvider).toBe("fake");
+
+    const agyLlm = loadConfig({ CLEANROOM_LLM_PROVIDER: "agy" }, { requireLlm: true });
+    expect(assertLlmConfig(agyLlm).llmProvider).toBe("agy");
 
     // real provider requires model and API key when asserted
     expect(() => assertLlmConfig(base)).toThrowError(/CLEANROOM_LLM_MODEL.*CLEANROOM_LLM_API_KEY/);

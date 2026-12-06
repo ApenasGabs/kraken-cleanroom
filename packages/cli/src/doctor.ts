@@ -349,6 +349,34 @@ async function checkLlmConfig(
     };
   }
 
+  if (provider === "agy") {
+    if (llmProbe) {
+      try {
+        await llmProbe({ provider, model: rawModel });
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        return {
+          id: "llm",
+          label: "Provedor LLM (CLEANROOM_LLM_PROVIDER / MODEL / API_KEY)",
+          status: "fail",
+          message: redactDoctorText(`Falha na verificação do provedor LLM agy: ${reason}`, env),
+        };
+      }
+    }
+    return {
+      id: "llm",
+      label: "Provedor LLM (CLEANROOM_LLM_PROVIDER / MODEL / API_KEY)",
+      status: "ok",
+      message: rawModel
+        ? `Provedor LLM "agy" configurado via Antigravity CLI local (modelo: "${rawModel}").`
+        : 'Provedor LLM "agy" configurado via Antigravity CLI local.',
+      details: {
+        provider: "agy",
+        ...(rawModel ? { model: rawModel } : {}),
+      },
+    };
+  }
+
   const missingForRealProvider: string[] = [];
   if (!rawModel) {
     missingForRealProvider.push("CLEANROOM_LLM_MODEL");
